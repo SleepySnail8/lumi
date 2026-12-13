@@ -590,14 +590,16 @@ pathHtml=function(){
 startLesson=function(i){
   var L=LESSONS[i],n=L.w.length,plan=[];
   for(var k=0;k<n;k++)plan.push({i:k,steps:[0]});
-  pickK(n,Math.max(0,10-n)).forEach(function(k){plan.push({i:k,steps:[3]});});
+  var p=pickK(n,Math.max(2,10-n));
+  p.forEach(function(k,j){plan.push({i:k,steps:[j===p.length-1?9:3]});});
   begin(i,L,L.w.map(function(_,k){return i+'_'+k;}),plan,'');
 };
 var _se=startExercise;startExercise=function(i){
   if(i<BASE)return _se(i);
   var L=LESSONS[i],n=L.w.length,plan=[{i:0,steps:[7]}],gaps=[];
-  shuffle(L.w.map(function(_,k){return k;})).forEach(function(k){if(gaps.length<8&&wordRe(L.w[k][0]).test(L.w[k][2]))gaps.push(k);});
+  shuffle(L.w.map(function(_,k){return k;})).forEach(function(k){if(gaps.length<7&&wordRe(L.w[k][0]).test(L.w[k][2]))gaps.push(k);});
   gaps.forEach(function(k){plan.push({i:k,steps:[6]});});
+  plan.push({i:pickK(n,1)[0],steps:[8]});
   pickK(n,Math.max(0,10-plan.length)).forEach(function(k){plan.push({i:k,steps:[3]});});
   begin(i,{t:L.t,w:L.w},[],plan,'ex');
 };
@@ -608,6 +610,38 @@ var _fin=finish;finish=function(){
   }
   _fin();
 };
+
+/* ===== Задания с вводом текста: 8 — диктант, 9 — перевод с русского ===== */
+function typeCard(){
+  stopRec();S.stepXp=0;S.busy=false;S.hint=false;S.locked=false;S.tried=false;
+  var it=curItem(),w=S.L.w[it.i],step=it.steps[it.pos],me=S,key=curKey(),dict=step===8,target=w[2];
+  app.innerHTML='<div class="lbar"><button class="icon-btn" id="quit" aria-label="Выйти">✕</button>'+
+    '<div class="bar"><i id="pb" style="width:'+progress()+'%" class="'+(S.combo>=5?'c5':S.combo>=3?'c3':'')+'"></i></div><div class="xp" id="xp">+'+S.xp+' XP</div></div>'+
+    '<div class="combo" id="combo">'+(S.combo>1?S.combo+' подряд 🔥':'')+'</div>'+
+    '<div class="card" id="card"><h2 class="task">'+(dict?'✍️ Напиши, что услышала':'Переведи на английский')+'</h2>'+
+    '<div class="bubble"><img src="'+LUMI_S+'" alt=""><div>'+(dict?'<button class="snd" id="listen">🔊</button><button class="snd" id="slow">🐢</button>':esc(w[3]))+'</div></div>'+
+    (dict?'':'<div class="tr" style="margin-top:10px">Слово урока: <b>'+esc(w[0])+'</b></div>')+
+    '<textarea id="ta" class="ta" rows="3" placeholder="Пиши по-английски…" autocomplete="off" autocorrect="off" spellcheck="false"></textarea>'+
+    '<button class="btn primary" id="check" disabled style="margin-top:14px;width:100%">Проверить</button></div>'+
+    '<div id="msg"></div><div class="spacer"></div><div class="stack" id="bottom"></div>';
+  window.scrollTo(0,0);
+  document.getElementById('quit').onclick=function(){askUser('Выйти из урока?','Прогресс урока не сохранится, XP останется.','Выйти',home);};
+  var ta=document.getElementById('ta'),ck=document.getElementById('check'),l=document.getElementById('listen'),sl=document.getElementById('slow');
+  if(l)l.onclick=function(){speak(target);};
+  if(sl)sl.onclick=function(){speak(target,0.4);};
+  if(dict)setTimeout(function(){if(S===me&&S.queue.length&&curKey()===key&&!S.locked)speak(target);},420);
+  ta.oninput=function(){ck.disabled=!ta.value.trim()||S.locked;};
+  ta.onkeydown=function(e){if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();if(!ck.disabled)ck.onclick();}};
+  ck.onclick=function(){
+    if(S.locked)return;ck.style.display='none';ta.disabled=true;
+    var sc=similarity(ta.value,target),right=sc>=85,perfect=sc>=100;
+    verdict(right,perfect?'Идеально!':(right?'Почти идеально!':'Не совсем'),perfect?w[3]:'Правильно: '+target);
+    var tx=document.querySelector('#msg .tx');
+    if(tx&&!perfect)tx.insertAdjacentHTML('beforeend','<div class="words">'+wordMarks(ta.value,target,sc).map(function(m){return '<i class="'+(m.ok?'ok':'no')+'">'+esc(m.w)+'</i>';}).join(' ')+'</div>');
+  };
+  bottom();
+}
+var _card=card;card=function(){var it=curItem(),st=it&&it.steps[it.pos];if(st===8||st===9)return typeCard();_card();};
 
 /* ===== Истории (чтение) и Ночное радио (аудирование) ===== */
 var DICT=null;
@@ -676,6 +710,20 @@ function nrm(s){return String(s).toLowerCase().replace(/[’]/g,"'").replace(/[^
 function shake(el){if(el.animate&&!REDUCED)el.animate([{transform:'translateX(0)'},{transform:'translateX(-7px)'},{transform:'translateX(7px)'},{transform:'translateX(0)'}],{duration:300});}
 function taskCard(it,onDone){
   var c=document.createElement('div'),type=it[0],miss=0,locked=false;c.className='tcard';
+  if(type==='B'&&Math.random()<0.5){
+    c.innerHTML='<h3>✍️ Напиши по-английски</h3><p class="tq">«'+esc(it[2]||'')+'»</p><textarea class="ta" rows="2" placeholder="Пиши по-английски…" autocomplete="off" autocorrect="off" spellcheck="false"></textarea><button class="btn primary tchk" disabled>Проверить</button>';
+    var ta=c.querySelector('.ta'),ck2=c.querySelector('.tchk');
+    ta.oninput=function(){ck2.disabled=!ta.value.trim()||locked;};
+    ta.onkeydown=function(e){if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();if(!ck2.disabled)ck2.onclick();}};
+    ck2.onclick=function(){
+      if(locked)return;
+      var sc=similarity(ta.value,it[1]);
+      if(sc>=85){locked=true;ck2.remove();ta.disabled=true;sfx('good');c.insertAdjacentHTML('beforeend','<p class="tans">'+(sc>=100?'Идеально!':'Почти идеально! Правильно: <b>'+esc(it[1])+'</b>')+'</p>');onDone(!miss);return;}
+      miss++;sfx('bad');shake(c);
+      if(miss>=2){locked=true;ck2.remove();ta.disabled=true;c.insertAdjacentHTML('beforeend','<p class="tans">Правильно: <b>'+esc(it[1])+'</b></p>');onDone(false);}
+    };
+    return c;
+  }
   if(type==='B'){
     var need=String(it[1]).split(/\s+/).filter(Boolean),bank=shuffle(need.concat(randWords('',2)));
     c.innerHTML='<h3>Собери фразу</h3><p class="tq">«'+esc(it[2]||'')+'»</p><div class="line-a"></div><div class="bank">'+bank.map(function(t){return '<button class="tok">'+esc(t)+'</button>';}).join('')+'</div><button class="btn primary tchk" disabled>Проверить</button>';
@@ -838,9 +886,10 @@ var _ts=textScreen;textScreen=function(m,i){
   var T=(CTX[i]&&CTX[i][m])||(i<BASE&&TEXTS[i]&&TEXTS[i][m==='rd'?1:2]?fromBase(TEXTS[i][m==='rd'?1:2]):null);
   if(T&&T.s&&T.s.length)return storyScreen(i,m,T);
   if(i<BASE)return _ts(m,i);
-  var L=LESSONS[i],n=L.w.length,plan=[],a=m==='rd'?[1,4]:[2,5];
+  var L=LESSONS[i],n=L.w.length,plan=[],a=m==='rd'?[1,4,9]:[2,5,8];
   pickK(n,5).forEach(function(k){plan.push({i:k,steps:[a[0]]});});
-  pickK(n,5).forEach(function(k){plan.push({i:k,steps:[a[1]]});});
+  var p=pickK(n,5);
+  p.forEach(function(k,j){plan.push({i:k,steps:[j===p.length-1?a[2]:a[1]]});});
   begin(i,{t:L.t,w:L.w},[],shuffle(plan),m);
 };
 window.lumiCourse=function(k){try{localStorage.setItem('lumi_course',COURSES[k]);}catch(e){}sfx('tap');home();};
@@ -849,6 +898,9 @@ window.lumiCourse=function(k){try{localStorage.setItem('lumi_course',COURSES[k])
 '.courses::-webkit-scrollbar{display:none}',
 '.course{flex:none;padding:10px 16px;border-radius:99px;background:var(--soft);border:2px solid var(--line);font-weight:800;font-size:14px;color:var(--muted)}',
 '.course.on{background:var(--accent);border-color:var(--accent-d);color:#fff}',
+'.ta{display:block;width:100%;box-sizing:border-box;margin-top:14px;padding:12px 14px;border-radius:16px;border:2px solid var(--line);background:var(--card);color:var(--text);font:inherit;font-size:18px;line-height:1.4;resize:none}',
+'.ta:focus{outline:none;border-color:var(--accent)}',
+'.ta:disabled{opacity:.75}',
 '.st-head{display:flex;align-items:center;gap:12px;margin:2px 0 14px}',
 '.st-head small{display:block;color:var(--muted);font-weight:800;font-size:12px;text-transform:uppercase;letter-spacing:1px}',
 '.st-head b{font-size:21px;line-height:1.2}',
