@@ -619,20 +619,22 @@ function lookW(k,G){
   for(var i=0;i<c.length;i++){var x=c[i];if(x&&x!==k&&x.length>1){if(G[x])return G[x];if(D[x])return D[x];}}
   return '';
 }
-function wordsHtml(en,G,hits){
-  var t=String(en).split(/\s+/).filter(Boolean),h=[],i=0;
+function segs(en,G){
+  var t=String(en).split(/\s+/).filter(Boolean),out=[],i=0;
   while(i<t.length){
-    var hit=false;
+    var hit=null;
     for(var n=Math.min(4,t.length-i);n>=1;n--){
       var ph=t.slice(i,i+n).map(normW).join(' ').trim();
       if(!ph||(n===1&&ph.length<2))continue;
       var tr=lookW(ph,G);
-      if(tr){h.push('<span class="sw" data-tr="'+esc(tr)+'">'+esc(t.slice(i,i+n).join(' '))+'</span>');if(hits)hits[ph]=tr;i+=n;hit=true;break;}
+      if(tr){hit={txt:t.slice(i,i+n).join(' '),ph:ph,tr:tr};i+=n;break;}
     }
-    if(!hit){h.push(esc(t[i]));i++;}
+    if(hit)out.push(hit);else{out.push({txt:t[i]});i++;}
   }
-  return h.join(' ');
+  return out;
 }
+function segHtml(s){return s.tr?'<span class="sw" data-tr="'+esc(s.tr)+'">'+esc(s.txt)+'</span>':esc(s.txt);}
+function wordsHtml(en,G,hits){return segs(en,G).map(function(s){if(s.tr&&hits)hits[s.ph]=s.tr;return segHtml(s);}).join(' ');}
 var SPK={},SPKE=['🧑','👩','🧔','👧','👵','👨‍💼','👩‍🎤','🧑‍🍳'];
 function isFox(s){return !s||/^(iskra|искра|lumi|люми|narrator|рассказчи|host|ведущ)/i.test(s);}
 function avatar(s){if(isFox(s))return '<img class="av" src="'+FOX.idle+'" alt="">';if(!SPK[s])SPK[s]=SPKE[Object.keys(SPK).length%SPKE.length];return '<span class="av">'+SPK[s]+'</span>';}
@@ -663,6 +665,13 @@ function showTip(el){
   el.appendChild(t);sayQueue([[w,'']]);setTimeout(function(){t.remove();},2200);
 }
 function randWords(except,n){var D=dictBuild(),ex=String(except).toLowerCase();return shuffle(Object.keys(D).filter(function(k){return k.indexOf(' ')<0&&k!==ex;})).slice(0,n);}
+function distract(word,n){
+  var D=dictBuild(),lw=String(word).toLowerCase(),wc=lw.split(' ').length;
+  var a=shuffle(Object.keys(D).filter(function(k){return k!==lw&&k.split(' ').length===wc;})).slice(0,n);
+  if(a.length<n)a=a.concat(randWords(lw,n-a.length));
+  var up=/^[A-Z]/.test(word);
+  return a.map(function(x){return up?x.charAt(0).toUpperCase()+x.slice(1):x;});
+}
 function nrm(s){return String(s).toLowerCase().replace(/[’]/g,"'").replace(/[^a-z0-9' ]+/g,' ').replace(/\s+/g,' ').trim();}
 function shake(el){if(el.animate&&!REDUCED)el.animate([{transform:'translateX(0)'},{transform:'translateX(-7px)'},{transform:'translateX(7px)'},{transform:'translateX(0)'}],{duration:300});}
 function taskCard(it,onDone){
@@ -711,6 +720,7 @@ function fromBase(T3){
 function storyScreen(i,m,T){
   stopRec();sayStop();S=null;
   var G=T.g||{},items=T.s,pos=0,tasks=0,good=0,hits={},radio=m==='ls';
+  var LW={},lineNo=0;(LESSONS[i]?LESSONS[i].w:[]).forEach(function(w){LW[String(w[0]).toLowerCase()]=1;});
   app.innerHTML='<div class="lbar"><button class="icon-btn" id="quit" aria-label="Выйти">✕</button><div class="bar"><i id="pb" style="width:0%"></i></div><div class="xp">'+(radio?'🎙':'📖')+'</div></div>'+
     '<div class="st-head"><img id="stFox" class="st-fox" src="'+FOX.idle+'" alt="Искра"><div><small>'+(radio?'Ночное радио':'История')+'</small><b>'+esc(T.t)+'</b></div></div>'+
     '<div id="chat" class="chat"></div><div class="spacer"></div><div class="stack st-bot" id="sbot"></div>';
@@ -732,6 +742,22 @@ function storyScreen(i,m,T){
       '<div class="bb-tools"><button class="bt-s">🔊</button>'+(ru?'<button class="bt-t">Перевод</button>':'')+'</div>'+
       (ru?'<em class="stru'+(open?' on':'')+'">'+esc(ru)+'</em>':'')+'</div>';
     return d;
+  }
+  function gapBubble(it){
+    var sp=it[1],en=it[2],ru=it[3],sg=segs(en,G),cand=[];
+    sg.forEach(function(s,k){if(s.tr&&LW[s.ph])cand.push(k);});
+    if(!cand.length&&lineNo%2===1)sg.forEach(function(s,k){if(s.tr)cand.push(k);});
+    lineNo++;
+    var d=bubble(sp,en,ru);
+    if(!cand.length)return {el:d,gap:false};
+    var gk=cand[Math.floor(Math.random()*cand.length)];
+    var mm=sg[gk].txt.match(/^(.*?)([.,!?;:»"…]*)$/),word=mm[1],punct=mm[2];
+    d.querySelector('.bb p').innerHTML=sg.map(function(s,k){return k===gk?'<span class="gap">_____</span>'+esc(punct):segHtml(s);}).join(' ');
+    var opts=shuffle([word].concat(distract(word,2)));
+    var box=document.createElement('div');box.className='gopts';
+    box.innerHTML=opts.map(function(o,k){return '<button data-k="'+k+'">'+esc(o)+'</button>';}).join('');
+    d.querySelector('.bb').appendChild(box);
+    return {el:d,gap:true,box:box,opts:opts,word:word};
   }
   function foxSay(text){var d=document.createElement('div');d.className='msg fox';d.innerHTML=avatar('')+'<div class="bb"><p>'+esc(text)+'</p></div>';return d;}
   function btn(label,fn){bot.innerHTML='<button class="btn primary" id="sgo">'+label+'</button>';document.getElementById('sgo').onclick=fn;}
@@ -762,8 +788,18 @@ function storyScreen(i,m,T){
   function rStep(){
     if(pos>=items.length)return pairsEnd();
     var it=items[pos++];prog(pos/items.length);
-    if(it[0]==='L'){add(bubble(it[1],it[2],it[3]));sayQueue([[it[2],it[1]]]);btn('Продолжить',rStep);}
-    else task(it,function(){btn('Продолжить',rStep);});
+    if(it[0]!=='L')return task(it,function(){btn('Продолжить',rStep);});
+    var g=gapBubble(it);add(g.el);sayQueue([[it[2],it[1]]]);
+    if(!g.gap)return btn('Продолжить',rStep);
+    bot.innerHTML='';var miss=0;
+    [].forEach.call(g.box.querySelectorAll('button'),function(b){b.onclick=function(e){
+      e.stopPropagation();
+      if(b.disabled)return;
+      if(g.opts[+b.getAttribute('data-k')]===g.word){
+        var gp=g.el.querySelector('.gap');gp.textContent=g.word;gp.className='gap ok';
+        g.box.remove();sfx('good');tasks++;if(!miss)good++;btn('Продолжить',rStep);
+      }else{miss++;b.disabled=true;b.className='no';sfx('bad');shake(b);}
+    };});
   }
   var BL=[],bi=0;
   if(radio){var cur={l:[],t:[]};items.forEach(function(it){if(it[0]==='L'){if(cur.t.length){BL.push(cur);cur={l:[],t:[]};}cur.l.push(it);}else cur.t.push(it);});if(cur.l.length||cur.t.length)BL.push(cur);}
@@ -832,6 +868,11 @@ window.lumiCourse=function(k){try{localStorage.setItem('lumi_course',COURSES[k])
 '.bb-tools button{font-size:13px;font-weight:800;color:var(--muted);padding:6px 10px;border-radius:10px;background:var(--soft)}',
 '.stru{display:none;color:var(--muted);font-size:14px;font-style:normal;margin-top:6px}',
 '.stru.on{display:block}',
+'.gap{display:inline-block;min-width:64px;border-bottom:3px solid var(--accent-d);color:var(--accent-d);font-weight:800;text-align:center}',
+'.gap.ok{border-bottom-color:var(--good);color:var(--good);min-width:0}',
+'.gopts{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0 6px}',
+'.gopts button{padding:9px 14px;border-radius:14px;background:var(--card);color:var(--text);border:2px solid var(--line);border-bottom-width:4px;font-weight:800;font-size:16px}',
+'.gopts button.no{opacity:.35}',
 '.tcard{background:var(--card);border:2px solid var(--accent);border-radius:20px;padding:14px;animation:in .3s}',
 '.tcard h3{margin:0 0 10px;font-size:17px}',
 '.tcard .tq{font-size:18px;margin:0 0 12px}',
