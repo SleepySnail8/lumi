@@ -568,7 +568,57 @@ var CTX={},ctOk=false;function addCT(){if(ctOk)return;ctOk=true;CT.forEach(funct
 function curCourse(){var c=null;try{c=localStorage.getItem('lumi_course');}catch(e){}return COURSES.indexOf(c)>=0?c:COURSES[COURSES.length-1];}
 function pickK(n,c){var a=[];for(var k=0;k<n;k++)a.push(k);return shuffle(a).slice(0,Math.min(c,n));}
 var ORDER=['w','rd','ls','ex'];
-isOpen=function(i){return i===0||LESSONS[i].c!==LESSONS[i-1].c||!!state.done[i-1];};
+isOpen=function(i){return i===0||LESSONS[i].c!==LESSONS[i-1].c||!!state.done[i-1]||!!state.done[i];};
+
+/* ===== Прогресс не съезжает, когда в документе добавили/удалили слова ===== */
+function lumiRemap(){
+  var cur={b:BASE,L:[]},i;
+  for(i=BASE;i<LESSONS.length;i++)cur.L.push([LESSONS[i].c,LESSONS[i].w.map(function(w){return w[0];})]);
+  var js=JSON.stringify(cur),old=localStorage.getItem('lumi_layout'),raw=localStorage.getItem(KEY);
+  if(old===js)return;
+  if(old&&raw){
+    var o=JSON.parse(old),st=JSON.parse(raw),lo=Math.min(o.b,cur.b);
+    var ords=function(L){var c={};return L.map(function(x){c[x[0]]=c[x[0]]||0;return x[0]+'\n'+(c[x[0]]++);});};
+    var oo=ords(o.L),no=ords(cur.L),lmap={},wmap={},words={},done={},side={},k,p,li,n;
+    oo.forEach(function(id,j){var t=no.indexOf(id);if(t>=0)lmap[o.b+j]=cur.b+t;});
+    cur.L.forEach(function(x,j){x[1].forEach(function(en,t){var id=x[0]+'\n'+en;if(!wmap[id])wmap[id]=(cur.b+j)+'_'+t;});});
+    for(k in (st.words||{})){
+      p=k.split('_');li=+p[0];
+      if(li<lo){words[k]=st.words[k];continue;}
+      var ol=o.L[li-o.b],en=ol?ol[1][+p[1]]:null,nk=en==null?null:wmap[ol[0]+'\n'+en];
+      if(nk&&(!words[nk]||(+words[nk].b||0)<(+st.words[k].b||0)))words[nk]=st.words[k];
+    }
+    for(k in (st.done||{})){
+      li=+k;
+      if(li<lo){done[k]=st.done[k];continue;}
+      n=lmap[li];if(n==null)continue;
+      /* в уроке появилось совсем новое слово — урок снова «не пройден», но следующие не запираются */
+      if(cur.L[n-cur.b][1].every(function(_,t){return !!words[n+'_'+t];}))done[n]=st.done[k];
+    }
+    for(k in (st.side||{})){
+      p=k.lastIndexOf('_');li=+k.slice(p+1);
+      if(li<lo){side[k]=st.side[k];continue;}
+      n=lmap[li];if(n!=null)side[k.slice(0,p+1)+n]=st.side[k];
+    }
+    st.words=words;st.done=done;st.side=side;
+    localStorage.setItem(KEY,JSON.stringify(st));
+  }
+  localStorage.setItem('lumi_layout',js);
+}
+var _load=load;load=function(){try{lumiRemap();}catch(e){}_load();};
+
+/* ===== Подстройка под ученицу: задание зависит от того, насколько слово уже знакомо ===== */
+function hasEx(w){return String(w[2]).toLowerCase()!==String(w[0]).toLowerCase();}
+function boxOf(ref){var s=state.words[ref];return s?(+s.b||0):-1;}
+function checkStep(w,ref,alt){
+  var s=state.words[ref],b=s?(+s.b||0):-1;
+  if(s&&+s.m>2&&b>1)b--;                       /* часто ошибалась — на ступень проще */
+  if(b<1)return 2;                             /* узнать на слух */
+  if(b<3)return 3;                             /* вспомнить и сказать */
+  if(b<4)return hasEx(w)&&alt?8:3;             /* диктант */
+  return 9;                                    /* написать перевод самой */
+}
+function noEx(w,st){return hasEx(w)?st:({1:0,4:2,5:2,6:3}[st]||st);}
 pathHtml=function(){
   addCT();
   var cur=curCourse(),h='<div class="courses">',n=0;
@@ -588,16 +638,32 @@ pathHtml=function(){
   return h;
 };
 startLesson=function(i){
-  var L=LESSONS[i],n=L.w.length,plan=[];
-  for(var k=0;k<n;k++)plan.push({i:k,steps:[0]});
-  var p=pickK(n,Math.max(2,10-n));
-  p.forEach(function(k,j){plan.push({i:k,steps:[j===p.length-1?9:3]});});
+  var L=LESSONS[i],n=L.w.length,plan=[],known=[],fresh=[];
+  /* новые и слабые слова сначала показываем, знакомые — сразу проверяем */
+  for(var k=0;k<n;k++){if(boxOf(i+'_'+k)<2){plan.push({i:k,steps:[0]});fresh.push(k);}else known.push(k);}
+  var need=Math.min(n,Math.max(3,12-plan.length));
+  var chk=shuffle(known).concat(shuffle(fresh)).slice(0,need);
+  shuffle(chk).forEach(function(k,j){
+    var st=checkStep(L.w[k],i+'_'+k,j%2);
+    if(st===2&&j===chk.length-1&&boxOf(i+'_'+k)<1)st=3;   /* в конце — одно слово вслух по памяти */
+    plan.push({i:k,steps:[st]});
+  });
   begin(i,L,L.w.map(function(_,k){return i+'_'+k;}),plan,'');
+};
+startReview=function(kind){
+  var a=srsList(kind).slice(0,kind==='weak'?8:10);
+  if(!a.length){home();return;}
+  var refs=a.map(function(x){return x.k;});
+  var L={t:kind==='weak'?'Слабые слова':'Повторение',
+         w:refs.map(function(k){var p=k.split('_');return LESSONS[+p[0]].w[+p[1]];})};
+  begin(-1,L,refs,refs.map(function(r,k){
+    return {i:k,steps:kind==='weak'?[0,hasEx(L.w[k])?1:2]:[checkStep(L.w[k],r,k%2)]};
+  }),kind);
 };
 var _se=startExercise;startExercise=function(i){
   if(i<BASE)return _se(i);
   var L=LESSONS[i],n=L.w.length,plan=[{i:0,steps:[7]}],gaps=[];
-  shuffle(L.w.map(function(_,k){return k;})).forEach(function(k){if(gaps.length<7&&wordRe(L.w[k][0]).test(L.w[k][2]))gaps.push(k);});
+  shuffle(L.w.map(function(_,k){return k;})).forEach(function(k){if(gaps.length<7&&hasEx(L.w[k])&&wordRe(L.w[k][0]).test(L.w[k][2]))gaps.push(k);});
   gaps.forEach(function(k){plan.push({i:k,steps:[6]});});
   plan.push({i:pickK(n,1)[0],steps:[8]});
   pickK(n,Math.max(0,10-plan.length)).forEach(function(k){plan.push({i:k,steps:[3]});});
@@ -620,7 +686,7 @@ function typeCard(){
     '<div class="combo" id="combo">'+(S.combo>1?S.combo+' подряд 🔥':'')+'</div>'+
     '<div class="card" id="card"><h2 class="task">'+(dict?'✍️ Напиши, что услышала':'Переведи на английский')+'</h2>'+
     '<div class="bubble"><img src="'+LUMI_S+'" alt=""><div>'+(dict?'<button class="snd" id="listen">🔊</button><button class="snd" id="slow">🐢</button>':esc(w[3]))+'</div></div>'+
-    (dict?'':'<div class="tr" style="margin-top:10px">Слово урока: <b>'+esc(w[0])+'</b></div>')+
+    (dict||!hasEx(w)?'':'<div class="tr" style="margin-top:10px">Слово урока: <b>'+esc(w[0])+'</b></div>')+
     '<textarea id="ta" class="ta" rows="3" placeholder="Пиши по-английски…" autocomplete="off" autocorrect="off" spellcheck="false"></textarea>'+
     '<button class="btn primary" id="check" disabled style="margin-top:14px;width:100%">Проверить</button></div>'+
     '<div id="msg"></div><div class="spacer"></div><div class="stack" id="bottom"></div>';
@@ -699,16 +765,18 @@ function showTip(el){
   el.appendChild(t);sayQueue([[w,'']]);setTimeout(function(){t.remove();},2200);
 }
 function randWords(except,n){var D=dictBuild(),ex=String(except).toLowerCase();return shuffle(Object.keys(D).filter(function(k){return k.indexOf(' ')<0&&k!==ex;})).slice(0,n);}
-function distract(word,n){
+function distract(word,n,pool){
   var D=dictBuild(),lw=String(word).toLowerCase(),wc=lw.split(' ').length;
-  var a=shuffle(Object.keys(D).filter(function(k){return k!==lw&&k.split(' ').length===wc;})).slice(0,n);
+  var ok=function(k){return k!==lw&&k.split(' ').length===wc;};
+  var a=shuffle((pool||[]).filter(ok)).slice(0,n);
+  if(a.length<n)a=a.concat(shuffle(Object.keys(D).filter(function(k){return ok(k)&&a.indexOf(k)<0;})).slice(0,n-a.length));
   if(a.length<n)a=a.concat(randWords(lw,n-a.length));
   var up=/^[A-Z]/.test(word);
   return a.map(function(x){return up?x.charAt(0).toUpperCase()+x.slice(1):x;});
 }
 function nrm(s){return String(s).toLowerCase().replace(/[’]/g,"'").replace(/[^a-z0-9' ]+/g,' ').replace(/\s+/g,' ').trim();}
 function shake(el){if(el.animate&&!REDUCED)el.animate([{transform:'translateX(0)'},{transform:'translateX(-7px)'},{transform:'translateX(7px)'},{transform:'translateX(0)'}],{duration:300});}
-function taskCard(it,onDone){
+function taskCard(it,onDone,pool){
   var c=document.createElement('div'),type=it[0],miss=0,locked=false;c.className='tcard';
   if(type==='B'&&Math.random()<0.5){
     c.innerHTML='<h3>✍️ Напиши по-английски</h3><p class="tq">«'+esc(it[2]||'')+'»</p><textarea class="ta" rows="2" placeholder="Пиши по-английски…" autocomplete="off" autocorrect="off" spellcheck="false"></textarea><button class="btn primary tchk" disabled>Проверить</button>';
@@ -725,7 +793,14 @@ function taskCard(it,onDone){
     return c;
   }
   if(type==='B'){
-    var need=String(it[1]).split(/\s+/).filter(Boolean),bank=shuffle(need.concat(randWords('',2)));
+    var need=String(it[1]).split(/\s+/).map(function(t,k){
+      t=t.replace(/^[«"(]+|[.,!?;:»")…]+$/g,'');
+      return k===0&&!/^I('|$)/.test(t)?t.charAt(0).toLowerCase()+t.slice(1):t;
+    }).filter(Boolean);
+    var low=need.map(function(t){return t.toLowerCase();});
+    var ext=shuffle((pool||[]).filter(function(x){return x.indexOf(' ')<0&&low.indexOf(x)<0;})).slice(0,2);
+    if(ext.length<2)ext=ext.concat(randWords('',6).filter(function(x){return low.indexOf(x)<0&&ext.indexOf(x)<0;}).slice(0,2-ext.length));
+    var bank=shuffle(need.concat(ext));
     c.innerHTML='<h3>Собери фразу</h3><p class="tq">«'+esc(it[2]||'')+'»</p><div class="line-a"></div><div class="bank">'+bank.map(function(t){return '<button class="tok">'+esc(t)+'</button>';}).join('')+'</div><button class="btn primary tchk" disabled>Проверить</button>';
     var la=c.querySelector('.line-a'),ck=c.querySelector('.tchk');
     [].forEach.call(c.querySelectorAll('.bank .tok'),function(b){b.onclick=function(){
@@ -768,7 +843,8 @@ function fromBase(T3){
 function storyScreen(i,m,T){
   stopRec();sayStop();S=null;
   var G=T.g||{},items=T.s,pos=0,tasks=0,good=0,hits={},radio=m==='ls';
-  var LW={},lineNo=0;(LESSONS[i]?LESSONS[i].w:[]).forEach(function(w){LW[String(w[0]).toLowerCase()]=1;});
+  var LW={},lineNo=0;(LESSONS[i]?LESSONS[i].w:[]).forEach(function(w,k){LW[String(w[0]).toLowerCase()]=i+'_'+k;});
+  var POOL=Object.keys(LW);
   app.innerHTML='<div class="lbar"><button class="icon-btn" id="quit" aria-label="Выйти">✕</button><div class="bar"><i id="pb" style="width:0%"></i></div><div class="xp">'+(radio?'🎙':'📖')+'</div></div>'+
     '<div class="st-head"><img id="stFox" class="st-fox" src="'+FOX.idle+'" alt="Искра"><div><small>'+(radio?'Ночное радио':'История')+'</small><b>'+esc(T.t)+'</b></div></div>'+
     '<div id="chat" class="chat"></div><div class="spacer"></div><div class="stack st-bot" id="sbot"></div>';
@@ -798,10 +874,12 @@ function storyScreen(i,m,T){
     lineNo++;
     var d=bubble(sp,en,ru);
     if(!cand.length)return {el:d,gap:false};
+    var weak=cand.filter(function(k){var s=state.words[LW[sg[k].ph]];return s&&(+s.m>0||+s.b<3);});
+    if(weak.length)cand=weak;                    /* пропуск — в первую очередь на слабом слове */
     var gk=cand[Math.floor(Math.random()*cand.length)];
     var mm=sg[gk].txt.match(/^(.*?)([.,!?;:»"…]*)$/),word=mm[1],punct=mm[2];
     d.querySelector('.bb p').innerHTML=sg.map(function(s,k){return k===gk?'<span class="gap">_____</span>'+esc(punct):segHtml(s);}).join(' ');
-    var opts=shuffle([word].concat(distract(word,2)));
+    var opts=shuffle([word].concat(distract(word,2,POOL)));
     var box=document.createElement('div');box.className='gopts';
     box.innerHTML=opts.map(function(o,k){return '<button data-k="'+k+'">'+esc(o)+'</button>';}).join('');
     d.querySelector('.bb').appendChild(box);
@@ -809,7 +887,7 @@ function storyScreen(i,m,T){
   }
   function foxSay(text){var d=document.createElement('div');d.className='msg fox';d.innerHTML=avatar('')+'<div class="bb"><p>'+esc(text)+'</p></div>';return d;}
   function btn(label,fn){bot.innerHTML='<button class="btn primary" id="sgo">'+label+'</button>';document.getElementById('sgo').onclick=fn;}
-  function task(it,next){bot.innerHTML='';add(taskCard(it,function(first){tasks++;if(first)good++;next();}));}
+  function task(it,next){bot.innerHTML='';add(taskCard(it,function(first){tasks++;if(first)good++;next();},POOL));}
   function done(){sayStop();sideDone(m,i,good,tasks);}
   function pairsEnd(){
     sayStop();prog(1);
@@ -887,9 +965,9 @@ var _ts=textScreen;textScreen=function(m,i){
   if(T&&T.s&&T.s.length)return storyScreen(i,m,T);
   if(i<BASE)return _ts(m,i);
   var L=LESSONS[i],n=L.w.length,plan=[],a=m==='rd'?[1,4,9]:[2,5,8];
-  pickK(n,5).forEach(function(k){plan.push({i:k,steps:[a[0]]});});
+  pickK(n,5).forEach(function(k){plan.push({i:k,steps:[noEx(L.w[k],a[0])]});});
   var p=pickK(n,5);
-  p.forEach(function(k,j){plan.push({i:k,steps:[j===p.length-1?a[2]:a[1]]});});
+  p.forEach(function(k,j){plan.push({i:k,steps:[j===p.length-1?a[2]:noEx(L.w[k],a[1])]});});
   begin(i,{t:L.t,w:L.w},[],shuffle(plan),m);
 };
 window.lumiCourse=function(k){try{localStorage.setItem('lumi_course',COURSES[k]);}catch(e){}sfx('tap');home();};
