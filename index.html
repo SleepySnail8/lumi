@@ -731,9 +731,10 @@ var _load=load;load=function(){try{lumiRemap();}catch(e){}_load();};
 /* ===== Подстройка под ученицу: задание зависит от того, насколько слово уже знакомо ===== */
 function hasEx(w){return String(w[2]).toLowerCase()!==String(w[0]).toLowerCase();}
 function boxOf(ref){var s=state.words[ref];return s?(+s.b||0):-1;}
-function checkStep(w,ref,alt){
+function checkStep(w,ref,alt,tier){
   var s=state.words[ref],b=s?(+s.b||0):-1;
   if(s&&+s.m>2&&b>1)b--;                       /* часто ошибалась — на ступень проще */
+  b=Math.max(b,0)+(tier||0);                   /* чем дальше урок в разделе, тем труднее проверка */
   var sp=typeof spellCard==='function'?10:3;
   if(b<1)return 2;                             /* узнать на слух */
   if(b<2)return 3;                             /* вспомнить и сказать */
@@ -741,6 +742,20 @@ function checkStep(w,ref,alt){
   if(b<4)return hasEx(w)&&alt?8:sp;            /* диктант */
   return 9;                                    /* написать перевод самой */
 }
+/* ===== Сложность растёт к концу раздела ===== */
+function courseIdx(c){var a=[];LESSONS.forEach(function(L,i){if(L.c===c)a.push(i);});return a;}
+function lessonTier(i){
+  if(i<0||!LESSONS[i])return 0;
+  var a=courseIdx(LESSONS[i].c);
+  return a.length<3?0:Math.min(2,Math.floor(a.indexOf(i)*3/a.length));
+}
+function curTier(){return !S?0:(S.kind==='fin'?3:(S.li>=0?lessonTier(S.li):0));}
+/* в поздних уроках и в финале в «Собери слово» больше лишних букв */
+if(typeof spellCard==='function'){var _spc=spellCard;spellCard=function(w){
+  var k=String(w[0]).toLowerCase(),has=Object.prototype.hasOwnProperty.call(state.spell,k),real=state.spell[k],t=curTier();
+  if(t)state.spell[k]=Math.min(5,(+real||0)+t);
+  try{_spc(w);}finally{if(t){if(has)state.spell[k]=real;else delete state.spell[k];}}
+};}
 function noEx(w,st){return hasEx(w)?st:({1:0,4:2,5:2,6:3}[st]||st);}
 function grade(p){return p==null?0:p>=90?3:p>=60?2:1}
 function starRow(p,completed){
@@ -773,7 +788,7 @@ pathHtml=function(){
   LESSONS.forEach(function(L,i){
     if(L.c!==cur)return;n++;
     var open=isOpen(i);
-    h+='<div class="unit'+(open?'':' locked')+'"><small>Урок '+n+'</small><b>'+L.e+' '+esc(L.t)+'</b></div>';
+    h+='<div class="unit'+(open?'':' locked')+'"><small>Урок '+n+' · '+['разминка','посложнее','сложный'][lessonTier(i)]+'</small><b>'+L.e+' '+esc(L.t)+'</b></div>';
     var b=blockScore(i);
     h+='<div class="blockPath'+(n%2===0?' flip':'')+'">';
     b.list.forEach(function(d){
@@ -785,6 +800,14 @@ pathHtml=function(){
     var pose={wave:'waving',peek:'waiting',hop:'jumping',bow:'review',dash:n%2?'running-left':'running-right',sway:'idle',dance:'waving',nod:'review',skip:'running',stretch:'waiting'}[motion];
     h+='<div class="guide"><button type="button" class="foxPlay '+motion+'" aria-label="Поиграть с Люми"><img alt="" loading="lazy" data-pose="'+pose+'"></button>'+starRow(b.pct,b.complete)+'</div></div>';
   });
+  var f0=courseIdx(cur)[0];
+  if(f0!=null){
+    var fo=finalOpen(cur),fr=state.side['fin_'+f0];
+    h+='<div class="unit final-u'+(fo?'':' locked')+'"><small>Финал раздела</small><b>🏆 Все задания вперемешку</b></div>'+
+      '<button class="lesson final '+(fr?'done':(fo?'':'locked'))+'" data-l="'+f0+'" data-m="fin"><span class="em">'+(fo?'🏆':'🔒')+'</span>'+
+      '<span class="tt"><b>'+(fo?'Финальное испытание':'Сначала пройди все уроки')+'</b></span></button>'+
+      (fr&&typeof fr.acc==='number'?starRow(fr.acc,true):'');
+  }
   return h;
 };
 startLesson=function(i){
@@ -792,10 +815,12 @@ startLesson=function(i){
   /* новые и слабые слова сначала показываем, знакомые — сразу проверяем */
   var SPL=typeof spellCard==='function';   /* услышала слово — сразу собираю его из букв */
   for(var k=0;k<n;k++){if(boxOf(i+'_'+k)<2){plan.push({i:k,steps:SPL?[0,10]:[0]});fresh.push(k);}else known.push(k);}
-  var need=Math.min(n,Math.max(3,12-plan.length*(SPL?2:1)));
+  var tier=lessonTier(i);
+  var need=Math.min(n,Math.max(3,12-plan.length*(SPL?2:1))+tier*2);
   var chk=shuffle(known).concat(shuffle(fresh)).slice(0,need);
   shuffle(chk).forEach(function(k,j){
-    var st=checkStep(L.w[k],i+'_'+k,j%2);
+    var st=checkStep(L.w[k],i+'_'+k,j%2,tier);
+    if(st===10&&boxOf(i+'_'+k)<2)st=hasEx(L.w[k])&&j%2?8:3;   /* буквы у нового слова уже были сразу после знакомства */
     if(st===2&&j===chk.length-1&&boxOf(i+'_'+k)<1)st=3;   /* в конце — одно слово вслух по памяти */
     plan.push({i:k,steps:[st]});
   });
@@ -816,11 +841,21 @@ var _se=startExercise;startExercise=function(i){
   var L=LESSONS[i],n=L.w.length,plan=[{i:0,steps:[7]}],gaps=[];
   shuffle(L.w.map(function(_,k){return k;})).forEach(function(k){if(gaps.length<7&&hasEx(L.w[k])&&wordRe(L.w[k][0]).test(L.w[k][2]))gaps.push(k);});
   gaps.forEach(function(k){plan.push({i:k,steps:[6]});});
-  plan.push({i:pickK(n,1)[0],steps:[8]});
-  pickK(n,Math.max(0,10-plan.length)).forEach(function(k){plan.push({i:k,steps:[3]});});
+  var tier=lessonTier(i),ord=pickK(n,n),tk=0;
+  plan.push({i:ord[tk++%n],steps:[8]});
+  if(tier>=1)plan.push({i:ord[tk++%n],steps:[9]});
+  if(tier>=2&&n>2)plan.push({i:ord[tk++%n],steps:[8]});
+  pickK(n,Math.max(0,10+tier-plan.length)).forEach(function(k){plan.push({i:k,steps:[3]});});
   begin(i,{t:L.t,w:L.w},[],plan,'ex');
 };
 var _fin=finish;finish=function(){
+  if(S&&S.kind==='fin'){
+    var fk=Object.keys(S.scores),fok=fk.filter(function(k){return S.scores[k]>=85;}).length;
+    (S.frefs||[]).forEach(function(ref,j){                 /* слово подвело в финале — вернётся на повторение */
+      var sw=state.words[ref];if(S.retried[j]&&sw){sw.m=(+sw.m||0)+1;sw.b=Math.min(+sw.b||0,1);sw.due=today();}
+    });
+    return sideDone('fin',S.li,fok,fk.length);
+  }
   if(S&&(S.kind==='rd'||S.kind==='ls')){
     var ks=Object.keys(S.scores);
     return sideDone(S.kind,S.li,ks.filter(function(k){return S.scores[k]>=60;}).length,ks.length);
@@ -837,7 +872,7 @@ function typeCard(){
     '<div class="combo" id="combo">'+(S.combo>1?S.combo+' подряд 🔥':'')+'</div>'+
     '<div class="card" id="card"><h2 class="task">'+(dict?'✍️ Напиши, что услышала':'Переведи на английский')+'</h2>'+
     '<div class="bubble"><img src="'+LUMI_S+'" alt=""><div>'+(dict?'<button class="snd" id="listen">🔊</button><button class="snd" id="slow">🐢</button>':esc(w[3]))+'</div></div>'+
-    (dict||!hasEx(w)?'':'<div class="tr" style="margin-top:10px">Слово урока: <b>'+esc(w[0])+'</b></div>')+
+    (dict||!hasEx(w)||S.kind==='fin'?'':'<div class="tr" style="margin-top:10px">Слово урока: <b>'+esc(w[0])+'</b></div>')+
     '<textarea id="ta" class="ta" rows="3" placeholder="Пиши по-английски…" autocomplete="off" autocorrect="off" spellcheck="false"></textarea>'+
     '<button class="btn primary" id="check" disabled style="margin-top:14px;width:100%">Проверить</button></div>'+
     '<div id="msg"></div><div class="spacer"></div><div class="stack" id="bottom"></div>';
@@ -858,7 +893,7 @@ function typeCard(){
   };
   bottom();
 }
-var _card=card;card=function(){var it=curItem(),st=it&&it.steps[it.pos];if(st===8||st===9)return typeCard();_card();};
+var _card=card;card=function(){var it=curItem(),st=it&&it.steps[it.pos];if(st===11)return taskStep();if(st===8||st===9)return typeCard();_card();};
 
 /* ===== Истории (чтение) и Ночное радио (аудирование) ===== */
 var DICT=null;
@@ -1030,7 +1065,7 @@ function storyScreen(i,m,T){
     var gk=cand[Math.floor(Math.random()*cand.length)];
     var mm=sg[gk].txt.match(/^(.*?)([.,!?;:»"…]*)$/),word=mm[1],punct=mm[2];
     d.querySelector('.bb p').innerHTML=sg.map(function(s,k){return k===gk?'<span class="gap">_____</span>'+esc(punct):segHtml(s);}).join(' ');
-    var opts=shuffle([word].concat(distract(word,2,POOL)));
+    var opts=shuffle([word].concat(distract(word,lessonTier(i)>1?3:2,POOL)));
     var box=document.createElement('div');box.className='gopts';
     box.innerHTML=opts.map(function(o,k){return '<button data-k="'+k+'">'+esc(o)+'</button>';}).join('');
     d.querySelector('.bb').appendChild(box);
@@ -1110,7 +1145,51 @@ function storyScreen(i,m,T){
   if(radio){add(foxSay('🎙 Это Ночное радио! Сегодня в эфире: «'+T.t+'». Слушай внимательно — текста не будет.'));btn('Включить эфир 🎧',rBlock);}
   else rStep();
 }
+/* ===== Финал раздела: самые трудные задания по всем словам раздела вперемешку ===== */
+function finalOpen(c){return courseIdx(c).every(function(i){return !!state.done[i];});}
+function taskStep(){
+  stopRec();S.stepXp=0;S.busy=false;S.hint=false;S.locked=false;S.tried=false;
+  var it=curItem(),t=S.tasks[it.i-1000],key=curKey();
+  app.innerHTML='<div class="lbar"><button class="icon-btn" id="quit" aria-label="Выйти">✕</button>'+
+    '<div class="bar"><i id="pb" style="width:'+progress()+'%" class="'+(S.combo>=5?'c5':S.combo>=3?'c3':'')+'"></i></div><div class="xp" id="xp">+'+S.xp+' XP</div></div>'+
+    '<div class="combo" id="combo">'+(S.combo>1?S.combo+' подряд 🔥':'')+'</div>'+
+    '<div id="card" class="fin-task"></div><div id="msg"></div><div class="spacer"></div><div class="stack" id="bottom"></div>';
+  window.scrollTo(0,0);if(typeof pbGrow==='function')pbGrow();
+  document.getElementById('quit').onclick=function(){askUser('Выйти из финала?','Прогресс финала не сохранится, XP останется.','Выйти',home);};
+  document.getElementById('card').appendChild(taskCard(t,function(first){
+    verdict(first,first?pick(['Верно!','Точно!','Так держать!']):'Не с первой попытки','');
+  },S.pool));
+  bottom();
+}
+function startFinal(i){
+  var c=LESSONS[i].c,idx=courseIdx(c);
+  if(!finalOpen(c)){toast('🔒 Финал откроется, когда пройдёшь «Слова вслух» во всех уроках раздела');return;}
+  addCT();
+  var all=[],pool=[],tasks=[];
+  idx.forEach(function(li){
+    LESSONS[li].w.forEach(function(w,k){all.push({w:w,ref:li+'_'+k});if(w[0].indexOf(' ')<0)pool.push(w[0].toLowerCase());});
+    ['rd','ls'].forEach(function(m){var T=CTX[li]&&CTX[li][m];if(T)T.s.forEach(function(it){if(it[0]==='G'||it[0]==='B')tasks.push(it);});});
+  });
+  var weak=function(x){var s=state.words[x.ref];return s?(5-(+s.b||0))+(+s.m||0)*2:3;};
+  shuffle(all).sort(function(a,b){return weak(b)-weak(a);});
+  var pick=all.slice(0,Math.min(16,all.length)),W=pick.map(function(x){return x.w;});
+  var SPL=typeof spellCard==='function',hard=[9,8,SPL?10:9,6,5,9,3,4],plan=[];
+  var fit=function(w,st){
+    if(st===6)return hasEx(w)&&wordRe(w[0]).test(w[2])?6:9;
+    if(st===5||st===4)return hasEx(w)?st:(SPL?10:9);
+    return st;
+  };
+  W.forEach(function(w,j){plan.push({i:j,steps:[fit(w,hard[j%hard.length])]});});
+  W.slice(0,6).forEach(function(w,j){var a=plan[j].steps[0];plan.push({i:j,steps:[a===9?8:9]});});   /* самые слабые — дважды */
+  tasks=shuffle(tasks).slice(0,6);
+  tasks.forEach(function(_,t){plan.push({i:1000+t,steps:[11]});});
+  plan=shuffle(plan);
+  if(W.length>=4)plan.unshift({i:W.length-1,steps:[7]});
+  begin(i,{t:'Финал раздела «'+c+'»',w:W},[],plan,'fin');
+  S.tasks=tasks;S.pool=pool;S.frefs=pick.map(function(x){return x.ref;});
+}
 var _ts=textScreen;textScreen=function(m,i){
+  if(m==='fin')return startFinal(i);
   addCT();
   var T=(CTX[i]&&CTX[i][m])||(i<BASE&&TEXTS[i]&&TEXTS[i][m==='rd'?1:2]?fromBase(TEXTS[i][m==='rd'?1:2]):null);
   if(T&&T.s&&T.s.length)return storyScreen(i,m,T);
@@ -1123,6 +1202,11 @@ var _ts=textScreen;textScreen=function(m,i){
 };
 window.lumiCourse=function(k){try{localStorage.setItem('lumi_course',COURSES[k]);}catch(e){}sfx('tap');home();};
 (function(){var s=document.createElement('style');s.textContent=[
+'.unit.final-u{background:linear-gradient(135deg,#f3c063,#e79a4f);border-bottom-color:#c47f2c}',
+'.lessons .lesson.final{transform:none!important;left:0;align-self:center;width:220px;margin:4px 0}',
+'.lessons .lesson.final .em{width:108px;height:96px;font-size:46px;background:linear-gradient(145deg,#ffd77e,#f0a93b);box-shadow:0 9px 0 #c98522}',
+'.lessons .lesson.final.locked .em{background:var(--soft);box-shadow:0 8px 0 var(--line)}',
+'.fin-task{animation:in .3s}',
 '.courses{display:flex;gap:8px;overflow-x:auto;align-self:stretch;padding:2px 2px 6px;scrollbar-width:none}',
 '.courses::-webkit-scrollbar{display:none}',
 '.course{flex:none;padding:10px 16px;border-radius:99px;background:var(--soft);border:2px solid var(--line);font-weight:800;font-size:14px;color:var(--muted)}',
